@@ -39,6 +39,48 @@ Software Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA
 
 class Dish;
 
+
+
+struct ClusterStats {
+    int num_clusters = 0;               // Total A + B clusters
+    int num_isolated_cells = 0;         // Clusters with M == 1 cell
+    double isolated_cell_frac = 0.0;    // Fraction of all cells in M == 1 clusters
+    double largest_cluster_frac = 0.0;  // Fraction of all cells in largest cluster
+    bool has_percolating_cluster = false;
+    double mean_circularity = 0.0;      // Mean 4*pi*A / P_geom^2 for M >= 2 clusters
+    double weight_avg_mass = 0.0;       // <M^2> / <M> (in cells)
+
+    // Saved for MeasureClusterDiffusion (indexed by cell ID and cluster ID)
+    std::vector<int> cell_cluster_id;   // -1 if invalid/dead
+    std::vector<int> cluster_mass;      // Number of cells in each cluster
+    std::vector<std::vector<int>> cluster_cells; // Member cell IDs per cluster
+};
+
+struct CellDynamicsState {
+    std::vector<double> x_cm;
+    std::vector<double> y_cm;
+    std::vector<bool> valid;
+    std::vector<bool> is_interface;
+    std::vector<std::vector<int>> neighbors; // Sorted unique neighboring cell IDs
+};
+
+struct CellDynamicsMetrics {
+    double msd_bulk = 0.0;
+    double msd_interface = 0.0;
+    double t1_swap_frac_bulk = 0.0;      // Fraction of bulk cells gaining >= 2 new neighbors
+    double t1_swap_frac_interface = 0.0; // Fraction of interface cells gaining >= 2 new neighbors
+    // Unwrapped single-cell displacements since prev state (used by MeasureClusterDiffusion)
+    std::vector<double> dx;
+    std::vector<double> dy;
+};
+
+struct ClusterDiffusionBin {
+    int count = 0;
+    double mean_Rcm_sq = 0.0;   // <|Delta R_CM|^2> over lag dt
+    double mean_coop = 0.0;     // M * |Delta R_CM|^2 / mean(|Delta r_i|^2)
+};
+
+
 class Dir {
   
   /* To store a celldirection matrix */
@@ -993,6 +1035,10 @@ private:
   int cols;
 
 
+
+
+
+
   // used for calculating the shane in shape over time in the lattice. 
   // int ***Shape;
   // int scount=0;
@@ -1034,6 +1080,29 @@ private:
   double oldycen=0;
 
   string data_file;
+
+
+
+
+  long long accepted_flips_window = 0;
+  long long attempted_flips_window = 0;
+  double GetAndResetAcceptanceRatio() {
+      if (attempted_flips_window == 0) return 0.0;
+      double r = static_cast<double>(accepted_flips_window) / attempted_flips_window;
+      accepted_flips_window = 0;
+      attempted_flips_window = 0;
+      return r;
+  }
+
+  ClusterStats MeasureClusterStats() const;
+  CellDynamicsState CaptureCellDynamicsState() const;
+  CellDynamicsMetrics MeasureCellDynamics(const CellDynamicsState& prev,
+                                          const CellDynamicsState& curr) const;
+  // Returns 5 bins: M in [2..4], [5..10], [11..25], [26..60], [61+]
+  std::vector<ClusterDiffusionBin> MeasureClusterDiffusion(
+      const ClusterStats& prev_c,
+      const ClusterStats& curr_c,
+      const CellDynamicsMetrics& cell_dyn) const;
 
 
 };

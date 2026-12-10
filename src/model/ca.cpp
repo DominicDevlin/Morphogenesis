@@ -626,20 +626,20 @@ double CellularPotts::DeltaH(int x, int y, int sxyp, const int tsteps, const int
     
   if (par.medium_area_constraint)
   {
-      DH += (int)((par.lambda * (2. + 2. * (double) 
+      DH += (double)((par.lambda * (2. + 2. * (double) 
               (cell_sxyp.Area() - cell_sxyp.TargetArea()
              - cell_sxy.Area()  + cell_sxy.TargetArea()))));
   }
   else
   {
     if (sxyp == MEDIUM) {
-      DH += (int)(par.lambda * (1. - 2. * (double) (cell_sxy.Area() - cell_sxy.TargetArea())));
+      DH += (double)(par.lambda * (1. - 2. * (double) (cell_sxy.Area() - cell_sxy.TargetArea())));
     }
     else if (sxy == MEDIUM) {
-      DH += (int)((par.lambda * (1. + 2. * (double) (cell_sxyp.Area() - cell_sxyp.TargetArea()))));
+      DH += (double)((par.lambda * (1. + 2. * (double) (cell_sxyp.Area() - cell_sxyp.TargetArea()))));
     }
     else {
-      DH += (int)((par.lambda * (2. + 2. * (double) 
+      DH += (double)((par.lambda * (2. + 2. * (double) 
               (cell_sxyp.Area() - cell_sxyp.TargetArea()
              - cell_sxy.Area()  + cell_sxy.TargetArea()))));
     }
@@ -4438,4 +4438,371 @@ void CellularPotts::UpdateTheta()
     c->add_to_theta(noise);
   } 
 
+}
+
+
+
+
+ClusterStats CellularPotts::MeasureClusterStats() const
+{
+    ClusterStats stats;
+    const int sx_inner = sizex - 2;
+    const int sy_inner = sizey - 2;
+    if (sx_inner <= 0 || sy_inner <= 0) return stats;
+
+    const int n_cells_max = static_cast<int>(cell->size());
+    stats.cell_cluster_id.assign(n_cells_max, -1);
+
+    std::vector<std::vector<bool>> visited(sizex, std::vector<bool>(sizey, false));
+    std::vector<std::vector<int>> ux(sizex, std::vector<int>(sizey, 0));
+    std::vector<std::vector<int>> uy(sizex, std::vector<int>(sizey, 0));
+
+    // Stamp array to avoid O(N_cells) clear per cluster
+    std::vector<int> cell_seen_stamp(n_cells_max, 0);
+    int current_stamp = 0;
+    int total_cells_alive = 0;
+
+    const int dx4[4] = {1, -1, 0, 0};
+    const int dy4[4] = {0, 0, 1, -1};
+    const int dx8[8] = {1, -1, 0, 0, 1, 1, -1, -1};
+    const int dy8[8] = {0, 0, 1, -1, 1, -1, 1, -1};
+    const double xi_moore = 3.074; // Isotropic factor for N=2 (8-neighbor) perimeter
+
+    double circ_sum = 0.0;
+    int circ_count = 0;
+    double sum_M = 0.0;
+    double sum_M2 = 0.0;
+    int max_M = 0;
+
+    std::queue<std::pair<int, int>> q;
+
+    for (int x = 1; x <= sx_inner; ++x) {
+        for (int y = 1; y <= sy_inner; ++y) {
+            int seed_id = sigma[x][y];
+            if (seed_id <= 0 || visited[x][y]) continue;
+
+            const bool target_type = (*cell)[seed_id].GetSortingType();
+            const int cid = stats.num_clusters;
+            current_stamp++;
+
+            visited[x][y] = true;
+            ux[x][y] = 0;
+            uy[x][y] = 0;
+            q.push({x, y});
+
+            int pixel_area = 0;
+            int perim8_raw = 0;
+            bool percolates = false;
+            std::vector<int> member_cells;
+
+            while (!q.empty()) {
+                auto [cx, cy] = q.front();
+                q.pop();
+
+                pixel_area++;
+                int cell_id = sigma[cx][cy];
+                if (cell_seen_stamp[cell_id] != current_stamp) {
+                    cell_seen_stamp[cell_id] = current_stamp;
+                    stats.cell_cluster_id[cell_id] = cid;
+                    member_cells.push_back(cell_id);
+                }
+
+                // 8-neighbor perimeter count for accurate cluster circularity
+                for (int k = 0; k < 8; ++k) {
+                    int nx = cx + dx8[k];
+                    int ny = cy + dy8[k];
+                    if (par.periodic_boundaries) {
+                        if (nx <= 0) nx += sx_inner; else if (nx >= sizex - 1) nx -= sx_inner;
+                        if (ny <= 0) ny += sy_inner; else if (ny >= sizey - 1) ny -= sy_inner;
+                        int nid = sigma[nx][ny];
+                        if (nid <= 0 || (*cell)[nid].GetSortingType() != target_type) {
+                            perim8_raw++;
+                        }
+                    } else {
+                        if (nx <= 0 || nx >= sizex - 1 || ny <= 0 || ny >= sizey - 1) {
+                            perim8_raw++;
+                        } else {
+                            int nid = sigma[nx][ny];
+                            if (nid <= 0 || (*cell)[nid].GetSortingType() != target_type) {
+                                perim8_raw++;
+                            }
+                        }
+                    }
+                }
+
+                // 4-neighbor BFS expansion + exact periodic percolation check
+                for (int k = 0; k < 4; ++k) {
+                    int nx = cx + dx4[k];
+                    int ny = cy + dy4[k];
+                    int cand_ux = ux[cx][cy] + dx4[k];
+                    int cand_uy = uy[cx][cy] + dy4[k];
+
+                    if (par.periodic_boundaries) {
+                        if (nx <= 0) nx += sx_inner; else if (nx >= sizex - 1) nx -= sx_inner;
+                        if (ny <= 0) ny += sy_inner; else if (ny >= sizey - 1) ny -= sy_inner;
+                    } else {
+                        if (nx <= 0 || nx >= sizex - 1 || ny <= 0 || ny >= sizey - 1) continue;
+                    }
+
+                    int nid = sigma[nx][ny];
+                    if (nid <= 0 || (*cell)[nid].GetSortingType() != target_type) continue;
+
+                    if (!visited[nx][ny]) {
+                        visited[nx][ny] = true;
+                        ux[nx][ny] = cand_ux;
+                        uy[nx][ny] = cand_uy;
+                        q.push({nx, ny});
+                    } else if (ux[nx][ny] != cand_ux || uy[nx][ny] != cand_uy) {
+                        percolates = true;
+                    }
+                }
+            }
+
+            int M = static_cast<int>(member_cells.size());
+            stats.num_clusters++;
+            stats.cluster_mass.push_back(M);
+            stats.cluster_cells.push_back(std::move(member_cells));
+
+            total_cells_alive += M;
+            sum_M += M;
+            sum_M2 += static_cast<double>(M) * M;
+            if (M > max_M) max_M = M;
+            if (M == 1) stats.num_isolated_cells++;
+            if (percolates) stats.has_percolating_cluster = true;
+
+            if (M >= 2 && perim8_raw > 0) {
+                double p_geom = static_cast<double>(perim8_raw) / xi_moore;
+                double circ = (4.0 * M_PI * pixel_area) / (p_geom * p_geom);
+                if (circ > 1.0) circ = 1.0;
+                circ_sum += circ;
+                circ_count++;
+            }
+        }
+    }
+
+    if (total_cells_alive > 0) {
+        stats.isolated_cell_frac = static_cast<double>(stats.num_isolated_cells) / total_cells_alive;
+        stats.largest_cluster_frac = static_cast<double>(max_M) / total_cells_alive;
+    }
+    if (circ_count > 0) stats.mean_circularity = circ_sum / circ_count;
+    if (sum_M > 0.0) stats.weight_avg_mass = sum_M2 / sum_M;
+
+    return stats;
+}
+
+
+CellDynamicsState CellularPotts::CaptureCellDynamicsState() const
+{
+    CellDynamicsState state;
+    const int sx_inner = sizex - 2;
+    const int sy_inner = sizey - 2;
+    const int n_cells_max = static_cast<int>(cell->size());
+
+    state.x_cm.assign(n_cells_max, 0.0);
+    state.y_cm.assign(n_cells_max, 0.0);
+    state.valid.assign(n_cells_max, false);
+    state.is_interface.assign(n_cells_max, false);
+    state.neighbors.resize(n_cells_max);
+
+    std::vector<double> sum_cos_x(n_cells_max, 0.0), sum_sin_x(n_cells_max, 0.0);
+    std::vector<double> sum_cos_y(n_cells_max, 0.0), sum_sin_y(n_cells_max, 0.0);
+    std::vector<double> sum_x(n_cells_max, 0.0), sum_y(n_cells_max, 0.0);
+    std::vector<int> pix_count(n_cells_max, 0);
+
+    const double two_pi_x = (2.0 * M_PI) / sx_inner;
+    const double two_pi_y = (2.0 * M_PI) / sy_inner;
+    const int dx4[4] = {1, -1, 0, 0};
+    const int dy4[4] = {0, 0, 1, -1};
+
+    for (int x = 1; x <= sx_inner; ++x) {
+        double tx = (x - 1) * two_pi_x;
+        double cx_angle = std::cos(tx), sx_angle = std::sin(tx);
+
+        for (int y = 1; y <= sy_inner; ++y) {
+            int id = sigma[x][y];
+            if (id <= 0) continue;
+
+            pix_count[id]++;
+            if (par.periodic_boundaries) {
+                sum_cos_x[id] += cx_angle;
+                sum_sin_x[id] += sx_angle;
+                double ty = (y - 1) * two_pi_y;
+                sum_cos_y[id] += std::cos(ty);
+                sum_sin_y[id] += std::sin(ty);
+            } else {
+                sum_x[id] += x;
+                sum_y[id] += y;
+            }
+
+            bool my_type = (*cell)[id].GetSortingType();
+            for (int k = 0; k < 4; ++k) {
+                int nx = x + dx4[k];
+                int ny = y + dy4[k];
+                if (par.periodic_boundaries) {
+                    if (nx <= 0) nx += sx_inner; else if (nx >= sizex - 1) nx -= sx_inner;
+                    if (ny <= 0) ny += sy_inner; else if (ny >= sizey - 1) ny -= sy_inner;
+                } else {
+                    if (nx <= 0 || nx >= sizex - 1 || ny <= 0 || ny >= sizey - 1) continue;
+                }
+
+                int nid = sigma[nx][ny];
+                if (nid > 0 && nid != id) {
+                    if ((*cell)[nid].GetSortingType() != my_type) {
+                        state.is_interface[id] = true;
+                    }
+                    auto& nb = state.neighbors[id];
+                    if (std::find(nb.begin(), nb.end(), nid) == nb.end()) {
+                        nb.push_back(nid);
+                    }
+                }
+            }
+        }
+    }
+
+    for (int id = 1; id < n_cells_max; ++id) {
+        if (pix_count[id] == 0) continue;
+        state.valid[id] = true;
+        std::sort(state.neighbors[id].begin(), state.neighbors[id].end());
+
+        if (par.periodic_boundaries) {
+            double ax = std::atan2(sum_sin_x[id], sum_cos_x[id]);
+            if (ax < 0.0) ax += 2.0 * M_PI;
+            double ay = std::atan2(sum_sin_y[id], sum_cos_y[id]);
+            if (ay < 0.0) ay += 2.0 * M_PI;
+            state.x_cm[id] = 1.0 + ax / two_pi_x;
+            state.y_cm[id] = 1.0 + ay / two_pi_y;
+        } else {
+            state.x_cm[id] = sum_x[id] / pix_count[id];
+            state.y_cm[id] = sum_y[id] / pix_count[id];
+        }
+    }
+
+    return state;
+}
+
+
+CellDynamicsMetrics CellularPotts::MeasureCellDynamics(
+    const CellDynamicsState& prev,
+    const CellDynamicsState& curr) const
+{
+    CellDynamicsMetrics m;
+    const int sx_inner = sizex - 2;
+    const int sy_inner = sizey - 2;
+    const int n = static_cast<int>(std::min(prev.valid.size(), curr.valid.size()));
+
+    m.dx.assign(n, 0.0);
+    m.dy.assign(n, 0.0);
+
+    double sum_msd_bulk = 0.0, sum_msd_iface = 0.0;
+    int t1_bulk = 0, t1_iface = 0;
+    int n_bulk = 0, n_iface = 0;
+
+    for (int id = 1; id < n; ++id) {
+        if (!prev.valid[id] || !curr.valid[id]) continue;
+
+        double dx = curr.x_cm[id] - prev.x_cm[id];
+        double dy = curr.y_cm[id] - prev.y_cm[id];
+        if (par.periodic_boundaries) {
+            if (dx >  0.5 * sx_inner) dx -= sx_inner; else if (dx < -0.5 * sx_inner) dx += sx_inner;
+            if (dy >  0.5 * sy_inner) dy -= sy_inner; else if (dy < -0.5 * sy_inner) dy += sy_inner;
+        }
+        m.dx[id] = dx;
+        m.dy[id] = dy;
+        double dr2 = dx * dx + dy * dy;
+
+        // Count newly gained neighbors (sorted vector set-difference)
+        int gained = 0;
+        const auto& nb_old = prev.neighbors[id];
+        const auto& nb_new = curr.neighbors[id];
+        for (int nid : nb_new) {
+            if (!std::binary_search(nb_old.begin(), nb_old.end(), nid)) {
+                gained++;
+            }
+        }
+        // Threshold >= 2 new neighbors filters out 1-neighbor boundary jitter (Devanny & Kaufman)
+        bool productive_t1 = (gained >= 2);
+
+        if (prev.is_interface[id]) {
+            sum_msd_iface += dr2;
+            if (productive_t1) t1_iface++;
+            n_iface++;
+        } else {
+            sum_msd_bulk += dr2;
+            if (productive_t1) t1_bulk++;
+            n_bulk++;
+        }
+    }
+
+    if (n_bulk > 0) {
+        m.msd_bulk = sum_msd_bulk / n_bulk;
+        m.t1_swap_frac_bulk = static_cast<double>(t1_bulk) / n_bulk;
+    }
+    if (n_iface > 0) {
+        m.msd_interface = sum_msd_iface / n_iface;
+        m.t1_swap_frac_interface = static_cast<double>(t1_iface) / n_iface;
+    }
+    return m;
+}
+
+
+std::vector<ClusterDiffusionBin> CellularPotts::MeasureClusterDiffusion(
+    const ClusterStats& prev_c,
+    const ClusterStats& curr_c,
+    const CellDynamicsMetrics& cell_dyn) const
+{
+    // 5 mass bins: [2..4], [5..10], [11..25], [26..60], [61+]
+    std::vector<ClusterDiffusionBin> bins(5);
+    auto get_bin = [](int M) -> int {
+        if (M <= 4)  return 0;
+        if (M <= 10) return 1;
+        if (M <= 25) return 2;
+        if (M <= 60) return 3;
+        return 4;
+    };
+
+    for (int cid = 0; cid < prev_c.num_clusters; ++cid) {
+        int M = prev_c.cluster_mass[cid];
+        if (M < 2) continue;
+
+        const auto& members = prev_c.cluster_cells[cid];
+        int target_curr_cid = curr_c.cell_cluster_id[members[0]];
+        if (target_curr_cid < 0) continue;
+
+        // Require cluster to stay intact (no merger or split over this lag dt)
+        if (curr_c.cluster_mass[target_curr_cid] != M) continue;
+        bool intact = true;
+        double sum_dx = 0.0, sum_dy = 0.0, sum_dr2 = 0.0;
+
+        for (int id : members) {
+            if (curr_c.cell_cluster_id[id] != target_curr_cid) {
+                intact = false;
+                break;
+            }
+            double dx = cell_dyn.dx[id];
+            double dy = cell_dyn.dy[id];
+            sum_dx += dx;
+            sum_dy += dy;
+            sum_dr2 += (dx * dx + dy * dy);
+        }
+        if (!intact) continue;
+
+        double cm_dx = sum_dx / M;
+        double cm_dy = sum_dy / M;
+        double rcm_sq = cm_dx * cm_dx + cm_dy * cm_dy;
+        double mean_cell_dr2 = sum_dr2 / M;
+        double coop = (mean_cell_dr2 > 1e-12) ? (M * rcm_sq / mean_cell_dr2) : 0.0;
+
+        int b = get_bin(M);
+        bins[b].count++;
+        bins[b].mean_Rcm_sq += rcm_sq;
+        bins[b].mean_coop += coop;
+    }
+
+    for (auto& b : bins) {
+        if (b.count > 0) {
+            b.mean_Rcm_sq /= b.count;
+            b.mean_coop /= b.count;
+        }
+    }
+    return bins;
 }

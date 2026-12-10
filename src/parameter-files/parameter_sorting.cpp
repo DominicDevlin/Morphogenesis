@@ -87,33 +87,38 @@
 
 
 /* Cellular Potts parameters */
-    sizex = 250;// was using 300 x 200 for wetting, 200x300 for elongation. Testing 512x200 with dewet length of 36
+    sizex = 250;
     sizey = 250;
     mcs = 2000001;
     // NOTE - TEMPERATURE CURRENTLY DEFUNCT SINCE IT IS SET TO 1!
-    T = 0.01;
+    T = 1;
     // NOTE: lambda must be divided by A_0 to maintain constant force
-    // copy neighbourhood 2 used in old simulations.
     // NOTE - FOR DETAILED BALANCE WE NEED COPY NEIGHBOURHOOD = 1 (see Durand 2016)
     // NOTE - ADHESION AND PERIM NEIGHBOURHOOD MUST BE EQUAL (unless one energy is non-existent)
-    adhesion_neighbourhood=4;
+    adhesion_neighbourhood=1;
     perimeter_neighbourhood=adhesion_neighbourhood;
     copy_neighbourhood=1;
-    neigh_multipliers={1, 3, 5, 11, 15, 18, 26};
+    neigh_multipliers= {1.273, 3.074, 5.620, 11.314, 14.916, 18.735, 26.788};
     neigh_multiplier=double(neigh_multipliers[adhesion_neighbourhood-1]);
 
-    bulk_modulus = 6;
-    cell_target_area = 100;
-    lambda = bulk_modulus / cell_target_area;// 130;
+    double A_ref = 25.0;
+    cell_target_area = 25;
+    double area_ratio = A_ref / double(cell_target_area);   // 0.25 at A0=100
+    double length_scale = sqrt(double(cell_target_area) / A_ref); // 2.0 at A0=100
+
+    // Keeps C_A = lambda * A0^2 / T = 250 constant
+    bulk_modulus = 10; // defined at A_ref = 25
+    lambda = (bulk_modulus * A_ref) / (double(cell_target_area) * double(cell_target_area));
     div_threshold = 100;
 
-    H_perim = false;
-    elastic_modulus = 3;
-    ptarget_perimeter = round(20*sqrt(double(cell_target_area) / 25.));
-    ptarget_perimeter = ptarget_perimeter * (neigh_multipliers[perimeter_neighbourhood-1]);
-    // Note - value must be divided by P_0 to maintain constant force if P_0 is to change.
-    lambda_perimeter = elastic_modulus / (ptarget_perimeter );
-      
+    // Keeps C_P = lambda_P_geom * A0 / T = 12.5 constant
+    H_perim = true;
+    elastic_modulus = 10; // defined at A_ref = 25
+    double ptarget_ref = 20.0;
+    double ptarget_geom = ptarget_ref * length_scale;
+    ptarget_perimeter = ptarget_geom * neigh_multiplier;
+    lambda_perimeter = (elastic_modulus / ptarget_ref) * area_ratio / (neigh_multiplier * neigh_multiplier);
+
 
     // high value ensures cells are never broken apart by copy attempts.
     // This value is only used in the slightly faster CPM implementation where 
@@ -122,10 +127,10 @@
     
 
     // sorting parameters
-    startingAproportion=1; // A=0(false), B=1(true)
+    startingAproportion=0.5; // A=0(false), B=1(true)
     init_J=-0.;
     dynJmed=0.;
-    Jdyndiff=4. / neigh_multiplier;
+    Jdyndiff=2.4 / neigh_multiplier;
     AstaticJ=2. / neigh_multiplier;
     BstaticJ=2. / neigh_multiplier;
     
@@ -139,7 +144,7 @@
     periodic_boundaries = true;
 
     active_motion = false;
-    motility_strength = 0.4;
+    motility_strength = 0.;
     persistence_time = 500.;
 
 

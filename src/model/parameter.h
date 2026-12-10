@@ -51,7 +51,7 @@ class Parameter {
   int border_energy;
   int adhesion_neighbourhood;
   int perimeter_neighbourhood;
-  vector<int> neigh_multipliers;
+  vector<double> neigh_multipliers;
   double neigh_multiplier;
   int copy_neighbourhood;
   bool periodic_boundaries;
