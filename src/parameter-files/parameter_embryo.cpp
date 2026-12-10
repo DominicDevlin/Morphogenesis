@@ -79,7 +79,7 @@
     neigh_multiplier=double(neigh_multipliers[adhesion_neighbourhood-1]);
 
     /*KEY PARAMETERS!!*/  
-    motility_strength = 0.45;
+    motility_strength = 2.0;
     loser_perim_increase=0.0;
     hypoblast_perim_increase=0.15;
     loser_sox2_adhesion=0.4; //-0.1;
